@@ -14,11 +14,18 @@ const DANGER_TURN = 2;           // extra route cost for a cell an enemy tank co
 interface Goal { extra: number; kind: 'base' | 'tank' }
 
 const STUCK_LIMIT = 2;           // failed moves in a row before we break out of the plan
+const ALLOW_U_TURN = false;      // only 90 degree turns: safe if the server rejects 180 degree turns, and not worse in tests
+const PREDICT_DISTANCE = 8;      // shoot at an enemy that is driving into our line of fire up to this distance
 
 export function strategy(state: StrategyState): Action {
   // A runtime error forfeits the tank: always fall back to a simple, safe action.
   try {
-    return decide(state);
+    const action = decide(state);
+    if (!ALLOW_U_TURN && action.type === 'turn') {
+      const target = state.directions.indexOf(action.direction);
+      if (target === (state.self.dir + 2) % 4) return { type: 'turn', direction: state.directions[(state.self.dir + 1) % 4] };
+    }
+    return action;
   } catch {
     const ahead = state.sensors.ahead;
     if (ahead.canMove) return { type: 'move' };
@@ -80,6 +87,26 @@ function decide(state: StrategyState): Action {
     }
     if (dist <= ENGAGE_DISTANCE && self.dir !== towards) {
       return remember(mem, self, { type: 'turn', direction: dirName(towards) });
+    }
+  }
+
+  // 2b. Predictive shot: an enemy that just moved and keeps going will be in our line after movement resolves.
+  if (PREDICT_DISTANCE > 0 && shot.kind !== 'tank' && !(shot.kind === 'base' && shot.id === ownBase.id)
+    && !(shot.kind === 'brick' && protectsOwnBase(shot.x, shot.y))) {
+    const blockedAt = shot.path.length;
+    for (const e of enemyTanks) {
+      if (e.lastAction !== 'move') continue;
+      const nx = e.x + dx(e.dir);
+      const ny = e.y + dy(e.dir);
+      if (!passableTile(tileAt(nx, ny)) || tankAt.has(key(nx, ny, W))) continue;
+      const along = dx(self.dir) !== 0
+        ? ny === self.y && Math.sign(nx - self.x) === Math.sign(dx(self.dir))
+        : nx === self.x && Math.sign(ny - self.y) === Math.sign(dy(self.dir));
+      if (!along) continue;
+      const d = Math.abs(nx - self.x) + Math.abs(ny - self.y);
+      if (d <= PREDICT_DISTANCE && (shot.kind === 'edge' ? d <= blockedAt : d < blockedAt)) {
+        return remember(mem, self, { type: 'shoot' });
+      }
     }
   }
 
@@ -305,7 +332,9 @@ function plan(
     };
 
     for (let nh = 0; nh < 4; nh++) {
-      if (nh !== h) relax(cell * 4 + nh, c + 1, nh);
+      if (nh === h) continue;
+      if (!ALLOW_U_TURN && nh === (h + 2) % 4) continue;
+      relax(cell * 4 + nh, c + 1, nh);
     }
     const nx = x + dx(h);
     const ny = y + dy(h);
