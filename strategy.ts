@@ -4,11 +4,12 @@ import type { Action, Direction, Heading, Position, StrategyState, Tank, Tile } 
 const DX = [0, 1, 0, -1];
 const DY = [-1, 0, 1, 0];
 
-const TANK_TARGET_PENALTY = 6;   // prefer headquarters over moving tanks
+// Tuned for a 4-player battle royale: go for headquarters, avoid tank duels and enemy lines of fire.
+const TANK_TARGET_PENALTY = 20;  // hunt tanks only when no headquarters is reachable
 const MAX_BRICKS_IN_LINE = 3;    // bricks we are willing to shoot through to reach a target
-const ENGAGE_DISTANCE = 8;       // turn towards an aligned enemy tank up to this distance
-const DANGER_FACING = 4;         // extra route cost for a cell an enemy tank is aiming at
-const DANGER_TURN = 1;           // extra route cost for a cell an enemy tank could aim at after one turn
+const ENGAGE_DISTANCE = 0;       // do not turn towards aligned tanks that are not aiming at us
+const DANGER_FACING = 8;         // extra route cost for a cell an enemy tank is aiming at
+const DANGER_TURN = 2;           // extra route cost for a cell an enemy tank could aim at after one turn
 
 interface Goal { extra: number; kind: 'base' | 'tank' }
 
