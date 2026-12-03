@@ -12,17 +12,35 @@ const DANGER_TURN = 1;           // extra route cost for a cell an enemy tank co
 
 interface Goal { extra: number; kind: 'base' | 'tank' }
 
+const STUCK_LIMIT = 2;           // failed moves in a row before we break out of the plan
+
 export function strategy(state: StrategyState): Action {
+  // A runtime error forfeits the tank: always fall back to a simple, safe action.
+  try {
+    return decide(state);
+  } catch {
+    const ahead = state.sensors.ahead;
+    if (ahead.canMove) return { type: 'move' };
+    return { type: 'turn', direction: state.directions[(state.self.dir + 1) % 4] };
+  }
+}
+
+function decide(state: StrategyState): Action {
   const self = state.self;
   const mem = state.memory;
-  const ySign = learnYSign(state);
-  const dx = (h: number): number => DX[h];
-  const dy = (h: number): number => DY[h] * ySign;
+  const cal = calibrate(state);
+  const dx = (h: number): number => DX[h] * cal.xSign;
+  const dy = (h: number): number => DY[h] * cal.ySign;
   const dirName = (h: number): Direction => state.directions[h];
+
+  // Count moves that did not get us anywhere (blocked by a tank, wrong map assumption, ...).
+  const blocked = mem.lastAction === 'move' && mem.lastX === self.x && mem.lastY === self.y;
+  const stuck = blocked ? (typeof mem.stuck === 'number' ? mem.stuck : 0) + 1 : 0;
+  mem.stuck = stuck;
 
   const W = state.width;
   const H = state.height;
-  const rowMajor = state.map.length === H;
+  const rowMajor = cal.rowMajor;
   const tileAt = (x: number, y: number): Tile | null => {
     if (x < 0 || y < 0 || x >= W || y >= H) return null;
     const t = rowMajor ? state.map[y]?.[x] : state.map[x]?.[y];
@@ -64,12 +82,22 @@ export function strategy(state: StrategyState): Action {
     }
   }
 
-  // 3. Plan a route (with turn costs and brick breaking) to a firing position.
+  // 3. Stuck on the planned route: clear a brick in front, otherwise try another heading.
+  if (stuck >= STUCK_LIMIT) {
+    mem.stuck = 0;
+    if (shot.kind === 'brick' && shot.path.length <= 1 && !protectsOwnBase(shot.x, shot.y)) {
+      return remember(mem, self, { type: 'shoot' });
+    }
+    const r = (state.seed + state.tick) % 2 === 0 ? 1 : 3;
+    return remember(mem, self, { type: 'turn', direction: dirName((self.dir + r) % 4) });
+  }
+
+  // 4. Plan a route (with turn costs and brick breaking) to a firing position.
   const goals = buildGoals(enemyBases, enemyTanks, tileAt, protectsOwnBase, W, dx, dy);
   const planned = plan(state, goals, tileAt, tankAt, protectsOwnBase, W, H, dx, dy);
   if (planned) return remember(mem, self, sanitize(planned, state, protectsOwnBase, dirName));
 
-  // 4. Fallback: wander without hurting our own HQ.
+  // 5. Fallback: wander without hurting our own HQ.
   return remember(mem, self, wander(state, protectsOwnBase, dirName));
 }
 
@@ -77,16 +105,38 @@ function key(x: number, y: number, w: number): number {
   return y * w + x;
 }
 
-function learnYSign(state: StrategyState): number {
+// Learns the axis directions and the map layout from sensors.ahead; results persist in memory.
+function calibrate(state: StrategyState): { xSign: number; ySign: number; rowMajor: boolean } {
   const mem = state.memory;
-  const { self } = state;
+  const { self, width: W, height: H, map } = state;
   const ahead = state.sensors.ahead;
-  if (self.dir === 0 || self.dir === 2) {
-    const expectedNorth = self.dir === 0 ? -1 : 1;
-    const actual = ahead.y - self.y;
-    if (actual !== 0) mem.ySign = actual === expectedNorth ? 1 : -1;
+  const ax = ahead.x - self.x;
+  const ay = ahead.y - self.y;
+  if (Math.abs(ax) + Math.abs(ay) === 1) {
+    if ((self.dir === 0 || self.dir === 2) && ay !== 0) {
+      mem.ySign = ay === (self.dir === 0 ? -1 : 1) ? 1 : -1;
+    }
+    if ((self.dir === 1 || self.dir === 3) && ax !== 0) {
+      mem.xSign = ax === (self.dir === 1 ? 1 : -1) ? 1 : -1;
+    }
   }
-  return typeof mem.ySign === 'number' ? mem.ySign : 1;
+
+  if (typeof mem.rowMajor !== 'boolean') {
+    if (W !== H) {
+      mem.rowMajor = map.length === H;
+    } else if (ahead.x >= 0 && ahead.y >= 0 && ahead.x < W && ahead.y < H && ahead.x !== ahead.y) {
+      // Square map: compare both readings of the tile in front with what the sensor reports.
+      const yx = map[ahead.y]?.[ahead.x];
+      const xy = map[ahead.x]?.[ahead.y];
+      if (yx !== xy) mem.rowMajor = yx === ahead.terrain;
+    }
+  }
+
+  return {
+    xSign: typeof mem.xSign === 'number' ? mem.xSign : 1,
+    ySign: typeof mem.ySign === 'number' ? mem.ySign : 1,
+    rowMajor: typeof mem.rowMajor === 'boolean' ? mem.rowMajor : W !== H ? map.length === H : true,
+  };
 }
 
 function remember(mem: StrategyState['memory'], self: Tank, action: Action): Action {
